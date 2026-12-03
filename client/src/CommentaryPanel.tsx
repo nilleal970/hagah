@@ -13,8 +13,12 @@ import {
   PenLine,
   Trash2,
   Plus,
+  Languages,
 } from 'lucide-react';
-import type { Commentary, Verse, UserNote } from './types';
+import type { Commentary, Verse, UserNote, CrossReference, LexiconEntry } from './types';
+import { ConnectionsBadge } from './components/ConnectionsView';
+
+export type CommentaryTab = 'commentary' | 'lexicon' | 'notes';
 
 interface CommentaryPanelProps {
   commentary: Commentary | null;
@@ -29,6 +33,11 @@ interface CommentaryPanelProps {
   notes: UserNote[];
   onSaveNote: (book: string, chapter: number, verse: number | null, text: string) => Promise<void>;
   onDeleteNote: (id: number) => Promise<void>;
+  connections?: CrossReference[];
+  onOpenConnections?: () => void;
+  readerTheme?: 'light' | 'sepia' | 'dark';
+  initialTab?: CommentaryTab;
+  onTabChange?: (tab: CommentaryTab) => void;
 }
 
 export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
@@ -44,11 +53,64 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
   notes,
   onSaveNote,
   onDeleteNote,
+  connections = [],
+  onOpenConnections,
+  readerTheme = 'light',
+  initialTab = 'commentary',
+  onTabChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<'commentary' | 'notes'>('commentary');
+  const isDark = readerTheme === 'dark';
+  const isSepia = readerTheme === 'sepia';
+  const [activeTab, setActiveTab] = useState<CommentaryTab>(initialTab);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Estado do Léxico Bíblico (Hebraico / Grego & Strong)
+  const [lexiconEntries, setLexiconEntries] = useState<LexiconEntry[]>([]);
+  const [isLexiconLoading, setIsLexiconLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const handleSelectTab = (tab: CommentaryTab) => {
+    setActiveTab(tab);
+    if (onTabChange) {
+      onTabChange(tab);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeVerseData) {
+      setLexiconEntries([]);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLexiconLoading(true);
+
+    fetch(
+      `/api/bible/lexicon?book=${encodeURIComponent(activeVerseData.book)}&chapter=${activeVerseData.chapter}&verse=${activeVerseData.verse}`
+    )
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (!cancelled) {
+          const list = Array.isArray(data) ? data : data?.entries || [];
+          setLexiconEntries(list);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLexiconEntries([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLexiconLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVerseData?.book, activeVerseData?.chapter, activeVerseData?.verse]);
 
   // Campos de edição do comentário (Modo Curador)
   const [historyText, setHistoryText] = useState('');
@@ -174,14 +236,34 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
   }
 
   return (
-    <div className={`h-full flex flex-col bg-[#FAF8F5] ${isMobileModal ? 'p-5' : 'p-6 sm:p-8'}`}>
+    <div
+      className={`h-auto max-h-[85vh] overflow-hidden flex flex-col transition-colors duration-300 ${
+        isDark
+          ? 'bg-slate-900 text-slate-100'
+          : isSepia
+          ? 'bg-[#F3E9D8] text-[#3B2E1E]'
+          : 'bg-[#FAF8F5] text-stone-900'
+      } ${isMobileModal ? 'p-5' : 'p-6'}`}
+    >
       {/* Barra Superior do Card */}
-      <div className="flex items-center justify-between pb-3 border-b border-stone-200/80 mb-3">
+      <div
+        className={`flex items-center justify-between pb-3 border-b mb-3 ${
+          isDark
+            ? 'border-slate-800'
+            : isSepia
+            ? 'border-[#DFD1B8]'
+            : 'border-stone-200/80'
+        }`}
+      >
         <div className="flex items-center gap-2">
           <span className="bg-amber-800 text-white font-bold text-xs px-2.5 py-1 rounded-md">
             v. {activeVerseData.verse}
           </span>
-          <span className="font-serif-bible font-bold text-stone-900 text-base">
+          <span
+            className={`font-serif-bible font-bold text-base ${
+              isDark ? 'text-slate-100' : isSepia ? 'text-[#2C2013]' : 'text-stone-900'
+            }`}
+          >
             {activeVerseData.book} {activeVerseData.chapter}:{activeVerseData.verse}
           </span>
         </div>
@@ -217,6 +299,10 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 isPlaying
                   ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                  : isDark
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                  : isSepia
+                  ? 'bg-[#E9DEC8] hover:bg-[#DECDB0] text-[#4E3D28] border border-[#D4C3A3]'
                   : 'bg-stone-100 hover:bg-stone-200/80 text-stone-700 border border-stone-200'
               }`}
               title={isPlaying ? 'Parar narração' : 'Ouvir reflexão'}
@@ -238,7 +324,13 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
           {onClose && (
             <button
               onClick={onClose}
-              className="p-1.5 text-stone-400 hover:text-stone-700 rounded-lg hover:bg-stone-100 transition-colors"
+              className={`p-1.5 rounded-lg transition-colors ${
+                isDark
+                  ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                  : isSepia
+                  ? 'text-[#7A664D] hover:text-[#2C2013] hover:bg-[#E9DEC8]'
+                  : 'text-stone-400 hover:text-stone-700 hover:bg-stone-100'
+              }`}
               aria-label="Fechar"
             >
               <X className="w-4 h-4" />
@@ -247,29 +339,79 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
         </div>
       </div>
 
-      {/* Abas: Comentário Expositivo vs. Minhas Anotações */}
-      <div className="flex border-b border-stone-200 mb-4 bg-stone-100/60 p-1 rounded-xl gap-1">
+      {/* Abas: Comentário Expositivo vs. Léxico vs. Minhas Anotações */}
+      <div
+        className={`flex border-b mb-4 p-1 rounded-xl gap-1 ${
+          isDark
+            ? 'border-slate-800 bg-slate-800/70'
+            : isSepia
+            ? 'border-[#DFD1B8] bg-[#E9DEC8]/80'
+            : 'border-stone-200 bg-stone-100/60'
+        }`}
+      >
         <button
-          onClick={() => setActiveTab('commentary')}
-          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+          onClick={() => handleSelectTab('commentary')}
+          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer ${
             activeTab === 'commentary'
-              ? 'bg-white text-stone-900 shadow-2xs'
+              ? isDark
+                ? 'bg-slate-900 text-amber-300 shadow-2xs'
+                : isSepia
+                ? 'bg-[#FAF5EB] text-[#2C2013] shadow-2xs'
+                : 'bg-white text-stone-900 shadow-2xs'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200'
+              : isSepia
+              ? 'text-[#7A664D] hover:text-[#2C2013]'
               : 'text-stone-500 hover:text-stone-800'
           }`}
         >
           <BookMarked className="w-3.5 h-3.5" />
           <span>Comentário</span>
         </button>
+
         <button
-          onClick={() => setActiveTab('notes')}
-          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+          onClick={() => handleSelectTab('lexicon')}
+          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer ${
+            activeTab === 'lexicon'
+              ? isDark
+                ? 'bg-slate-900 text-amber-300 shadow-2xs'
+                : isSepia
+                ? 'bg-[#FAF5EB] text-[#2C2013] shadow-2xs'
+                : 'bg-white text-stone-900 shadow-2xs'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200'
+              : isSepia
+              ? 'text-[#7A664D] hover:text-[#2C2013]'
+              : 'text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          <Languages className="w-3.5 h-3.5" />
+          <span>Léxico</span>
+          {lexiconEntries.length > 0 && (
+            <span className="bg-amber-100 text-amber-900 text-[10px] px-1.5 py-0.2 rounded-full font-bold">
+              {lexiconEntries.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => handleSelectTab('notes')}
+          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer ${
             activeTab === 'notes'
-              ? 'bg-white text-stone-900 shadow-2xs'
+              ? isDark
+                ? 'bg-slate-900 text-amber-300 shadow-2xs'
+                : isSepia
+                ? 'bg-[#FAF5EB] text-[#2C2013] shadow-2xs'
+                : 'bg-white text-stone-900 shadow-2xs'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200'
+              : isSepia
+              ? 'text-[#7A664D] hover:text-[#2C2013]'
               : 'text-stone-500 hover:text-stone-800'
           }`}
         >
           <PenLine className="w-3.5 h-3.5" />
-          <span>Minhas Notas</span>
+          <span>Caderno</span>
           {verseNotes.length > 0 && (
             <span className="bg-amber-100 text-amber-900 text-[10px] px-1.5 py-0.2 rounded-full font-bold">
               {verseNotes.length}
@@ -279,12 +421,28 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
       </div>
 
       {/* Citação do Versículo Selecionado */}
-      <blockquote className="border-l-3 border-amber-600 pl-3.5 py-1 mb-4 text-sm italic font-serif-bible text-stone-800 bg-amber-50/50 rounded-r-lg">
+      <blockquote
+        className={`border-l-3 border-amber-600 pl-3.5 py-1 mb-2 text-sm italic font-serif-bible rounded-r-lg ${
+          isDark
+            ? 'text-slate-200 bg-amber-950/30'
+            : isSepia
+            ? 'text-[#3B2E1E] bg-[#E9DEC8]/70'
+            : 'text-stone-800 bg-amber-50/50'
+        }`}
+      >
         "{activeVerseData.text}"
       </blockquote>
 
+      {/* Badge Dourado de Conexão Profética / Eco Teológico */}
+      {connections.length > 0 && onOpenConnections && (
+        <ConnectionsBadge
+          connections={connections}
+          onOpenCard={onOpenConnections}
+        />
+      )}
+
       {/* Conteúdo da Aba */}
-      <div className="flex-1 overflow-y-auto pr-1 space-y-4">
+      <div className="overflow-y-auto flex-1 pr-1 space-y-4">
         {activeTab === 'commentary' ? (
           isLoading ? (
             <div className="py-12 flex flex-col items-center justify-center space-y-3 text-stone-400">
@@ -332,32 +490,80 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
               </div>
             ) : (
               <>
-                <section className="bg-white/80 border border-stone-200/80 rounded-xl p-4 shadow-2xs">
-                  <div className="flex items-center gap-2 text-stone-800 font-semibold text-xs tracking-wider uppercase mb-2">
+                <section
+                  className={`border rounded-xl p-4 shadow-2xs ${
+                    isDark
+                      ? 'bg-slate-800/80 border-slate-700/80'
+                      : isSepia
+                      ? 'bg-[#FAF5EB] border-[#DFD1B8]'
+                      : 'bg-white/80 border-stone-200/80'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2 font-semibold text-xs tracking-wider uppercase mb-2 ${
+                      isDark ? 'text-amber-300' : isSepia ? 'text-[#4E3D28]' : 'text-stone-800'
+                    }`}
+                  >
                     <History className="w-3.5 h-3.5 text-amber-700" />
                     <span>Contexto Histórico</span>
                   </div>
-                  <p className="text-xs sm:text-sm text-stone-700 leading-relaxed font-sans">
+                  <p
+                    className={`text-xs sm:text-sm leading-relaxed font-sans ${
+                      isDark ? 'text-slate-300' : isSepia ? 'text-[#3B2E1E]' : 'text-stone-700'
+                    }`}
+                  >
                     {commentary.historical_context}
                   </p>
                 </section>
 
-                <section className="bg-white/80 border border-stone-200/80 rounded-xl p-4 shadow-2xs">
-                  <div className="flex items-center gap-2 text-stone-800 font-semibold text-xs tracking-wider uppercase mb-2">
+                <section
+                  className={`border rounded-xl p-4 shadow-2xs ${
+                    isDark
+                      ? 'bg-slate-800/80 border-slate-700/80'
+                      : isSepia
+                      ? 'bg-[#FAF5EB] border-[#DFD1B8]'
+                      : 'bg-white/80 border-stone-200/80'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2 font-semibold text-xs tracking-wider uppercase mb-2 ${
+                      isDark ? 'text-amber-300' : isSepia ? 'text-[#4E3D28]' : 'text-stone-800'
+                    }`}
+                  >
                     <Sparkles className="w-3.5 h-3.5 text-amber-700" />
                     <span>Significado Exegético</span>
                   </div>
-                  <p className="text-xs sm:text-sm text-stone-700 leading-relaxed font-sans">
+                  <p
+                    className={`text-xs sm:text-sm leading-relaxed font-sans ${
+                      isDark ? 'text-slate-300' : isSepia ? 'text-[#3B2E1E]' : 'text-stone-700'
+                    }`}
+                  >
                     {commentary.exegetical_meaning}
                   </p>
                 </section>
 
-                <section className="bg-white/80 border border-stone-200/80 rounded-xl p-4 shadow-2xs">
-                  <div className="flex items-center gap-2 text-stone-800 font-semibold text-xs tracking-wider uppercase mb-2">
+                <section
+                  className={`border rounded-xl p-4 shadow-2xs ${
+                    isDark
+                      ? 'bg-slate-800/80 border-slate-700/80'
+                      : isSepia
+                      ? 'bg-[#FAF5EB] border-[#DFD1B8]'
+                      : 'bg-white/80 border-stone-200/80'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2 font-semibold text-xs tracking-wider uppercase mb-2 ${
+                      isDark ? 'text-amber-300' : isSepia ? 'text-[#4E3D28]' : 'text-stone-800'
+                    }`}
+                  >
                     <Compass className="w-3.5 h-3.5 text-amber-700" />
                     <span>Aplicação Prática</span>
                   </div>
-                  <p className="text-xs sm:text-sm text-stone-700 leading-relaxed font-sans">
+                  <p
+                    className={`text-xs sm:text-sm leading-relaxed font-sans ${
+                      isDark ? 'text-slate-300' : isSepia ? 'text-[#3B2E1E]' : 'text-stone-700'
+                    }`}
+                  >
                     {commentary.practical_application}
                   </p>
                 </section>
@@ -392,6 +598,114 @@ export const CommentaryPanel: React.FC<CommentaryPanelProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          )
+        ) : activeTab === 'lexicon' ? (
+          /* Aba: Léxico Bíblico & Termos Originais (Hebraico/Grego & Strong) */
+          isLexiconLoading ? (
+            <div className="py-12 flex flex-col items-center justify-center space-y-3 text-stone-400">
+              <div className="w-6 h-6 border-2 border-amber-600/30 border-t-amber-700 rounded-full animate-spin" />
+              <p className="text-xs font-medium text-stone-500">
+                Consultando léxico original (Strong)...
+              </p>
+            </div>
+          ) : lexiconEntries.length === 0 ? (
+            <div className="p-6 rounded-xl border border-dashed border-amber-300 bg-amber-50/40 text-center space-y-2">
+              <p className="text-stone-700 font-serif-bible text-base font-medium">
+                Nenhum termo léxico indexado
+              </p>
+              <p className="text-xs text-stone-500">
+                Selecione outro versículo para inspecionar as raízes hebraicas e gregas.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {lexiconEntries.map((item) => {
+                const isHebrew = item.language === 'Hebrew';
+                return (
+                  <article
+                    key={item.strong}
+                    className={`border rounded-xl p-4 shadow-2xs transition-colors ${
+                      isDark
+                        ? 'bg-slate-800/85 border-slate-700/80'
+                        : isSepia
+                        ? 'bg-[#FAF5EB] border-[#DFD1B8]'
+                        : 'bg-white/90 border-stone-200/80'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3 mb-2">
+                      <div>
+                        {/* Palavra no original com tipografia serifada destacada */}
+                        <div
+                          className={`font-serif-bible text-2xl sm:text-3xl font-bold leading-tight tracking-wide ${
+                            isDark
+                              ? 'text-amber-300'
+                              : isSepia
+                              ? 'text-[#2C2013]'
+                              : 'text-stone-900'
+                          }`}
+                          dir={isHebrew ? 'rtl' : 'ltr'}
+                        >
+                          {item.word}
+                        </div>
+
+                        {/* Transliteração */}
+                        <div
+                          className={`text-xs sm:text-sm font-semibold italic mt-0.5 ${
+                            isDark
+                              ? 'text-slate-300'
+                              : isSepia
+                              ? 'text-[#5C472E]'
+                              : 'text-amber-900'
+                          }`}
+                        >
+                          {item.transliteration}
+                        </div>
+                      </div>
+
+                      {/* Etiqueta do Código Strong + Idioma Original */}
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-lg text-[11px] font-mono font-extrabold tracking-wider border ${
+                            isDark
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-400/30'
+                              : isSepia
+                              ? 'bg-[#E9DEC8] text-[#3B2E1E] border-[#D4C3A3]'
+                              : 'bg-amber-50 text-amber-900 border-amber-300/80'
+                          }`}
+                          title={`Código Strong ${item.strong}`}
+                        >
+                          Strong {item.strong}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md ${
+                            isDark
+                              ? 'bg-slate-900 text-slate-400'
+                              : isSepia
+                              ? 'bg-[#EFE4CE] text-[#6E583D]'
+                              : 'bg-stone-100 text-stone-600'
+                          }`}
+                        >
+                          {isHebrew ? 'Hebraico' : 'Grego'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Definição exegética clara e significado contextual */}
+                    <p
+                      className={`text-xs sm:text-sm leading-relaxed font-sans pt-2 border-t ${
+                        isDark
+                          ? 'text-slate-300 border-slate-700/70'
+                          : isSepia
+                          ? 'text-[#3B2E1E] border-[#E5D8C1]'
+                          : 'text-stone-700 border-stone-100'
+                      }`}
+                    >
+                      {item.meaning}
+                    </p>
+                  </article>
+                );
+              })}
             </div>
           )
         ) : (

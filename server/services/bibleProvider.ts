@@ -42,12 +42,20 @@ export const SUPPORTED_VERSIONS: AvailableVersion[] = [
     abbreviation: 'ARA',
     type: 'online',
   },
+  {
+    id: 'bkj',
+    name: 'Bíblia King James 1611',
+    abbreviation: 'BKJ',
+    type: 'online',
+  },
 ];
 
 // URLs para os repositórios abertos de dados bíblicos em português
 const EXTERNAL_VERSION_REPOSITORIES: Record<string, string> = {
   nvi: 'https://raw.githubusercontent.com/thiagobodruk/bible/master/json/pt_nvi.json',
   ara: 'https://raw.githubusercontent.com/thiagobodruk/bible/master/json/pt_ara.json',
+  bkj: 'https://raw.githubusercontent.com/thiagobodruk/bible/master/json/pt_bkj.json',
+  kja: 'https://raw.githubusercontent.com/thiagobodruk/bible/master/json/pt_bkj.json',
 };
 
 // Cache em memória durante o ciclo de vida do servidor para os datasets completos
@@ -64,8 +72,11 @@ export class HybridBibleProvider implements BibleProvider {
   private ensureVersionsInDb(): void {
     try {
       const insertStmt = db.prepare(`
-        INSERT OR IGNORE INTO bible_versions (id, name, abbreviation)
+        INSERT INTO bible_versions (id, name, abbreviation)
         VALUES (?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          abbreviation = excluded.abbreviation
       `);
 
       for (const ver of SUPPORTED_VERSIONS) {

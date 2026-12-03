@@ -12,6 +12,16 @@ import { generateCommentaryForVerse } from './geminiService.js';
 import { defaultAudioProvider } from './services/audioProvider.js';
 import { defaultBibleProvider, SUPPORTED_VERSIONS } from './services/bibleProvider.js';
 import { generateToken, verifyToken, getActiveUserIdentifier } from './services/authService.js';
+import { initAndSeedThematicStudies } from './thematicStudiesData.js';
+import { initAndSeedLexicon, getLexiconForVerse } from './lexiconService.js';
+
+// Garantir criação das tabelas e seed inaugural de Estudos Bíblicos Temáticos e Léxico Bíblico
+try {
+  initAndSeedThematicStudies();
+  initAndSeedLexicon();
+} catch (err) {
+  console.error('[Init] Erro ao inicializar tabelas/seed:', err);
+}
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -24,9 +34,9 @@ app.use(
       directives: {
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'", "'unsafe-inline'"],
-        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://unpkg.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com'],
-        imgSrc: ["'self'", 'data:', 'https:'],
+        imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
         mediaSrc: ["'self'", 'https://archive.org', 'https://*.archive.org'],
         connectSrc: ["'self'", 'https:'],
       },
@@ -259,6 +269,59 @@ app.get('/api/versions', (_req, res) => {
   }
 });
 
+// GET /api/devotional/today (e alias /api/expositions/today): Devocional Diário determinístico por data (book_expositions)
+const handleDevotionalToday = (_req: express.Request, res: express.Response) => {
+  try {
+    // 1. Obter a data atual no fuso de Brasília (America/Sao_Paulo) no formato YYYY-MM-DD
+    const dateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
+    // 2. Gerar inteiro determinístico a partir da string da data (soma ponderada / hash simples)
+    let seed = 0;
+    for (let i = 0; i < dateStr.length; i++) {
+      seed = (seed * 31 + dateStr.charCodeAt(i) * (i + 1)) >>> 0;
+    }
+
+    // 3. Contar o total de registros em book_expositions
+    const countRow = db.prepare('SELECT COUNT(*) as total FROM book_expositions').get() as { total: number } | undefined;
+    const totalRecords = countRow?.total || 0;
+
+    if (totalRecords === 0) {
+      return res.status(404).json({ error: 'Nenhuma exposição encontrada no banco de dados.' });
+    }
+
+    // 4. Calcular o offset
+    const offset = seed % totalRecords;
+
+    // 5. Buscar a exposição correspondente
+    const exposition = db.prepare(`
+      SELECT id, book, chapter, section_order, section_title, verse_range, biblical_text, exposition, life_application
+      FROM book_expositions
+      ORDER BY id ASC
+      LIMIT 1 OFFSET ?
+    `).get(offset) as Record<string, any> | undefined;
+
+    if (!exposition) {
+      return res.status(404).json({ error: 'Exposição não encontrada para a data atual.' });
+    }
+
+    return res.json({
+      ...exposition,
+      date: dateStr,
+    });
+  } catch (error) {
+    console.error('[Devotional Today] Erro:', error);
+    return res.status(500).json({ error: 'Erro ao carregar o devocional diário.' });
+  }
+};
+
+app.get('/api/devotional/today', handleDevotionalToday);
+app.get('/api/expositions/today', handleDevotionalToday);
+
 // GET /api/devotional/daily: Retorna microdevocional sequencial do dia
 app.get('/api/devotional/daily', (_req, res) => {
   try {
@@ -460,6 +523,275 @@ app.get('/api/verses/:version/:book/:chapter', async (req, res) => {
   } catch (error) {
     console.error('[API Verses] Erro ao obter versículos:', error);
     res.status(500).json({ error: 'Erro ao buscar versículos.' });
+  }
+});
+
+// GET /api/bible/compare: Comparação paralela de um versículo em todas as versões bíblicas disponíveis
+const handleBibleCompare = async (req: express.Request, res: express.Response) => {
+  const bookParam = String(req.query.book || req.params.book || '').trim();
+  const chapterParam = String(req.query.chapter || req.params.chapter || '').trim();
+  const verseParam = String(req.query.verse || req.params.verse || '').trim();
+
+  const chapterNum = parseInt(chapterParam, 10);
+  const verseNum = parseInt(verseParam, 10);
+
+  if (!bookParam || Number.isNaN(chapterNum) || Number.isNaN(verseNum) || chapterNum < 1 || verseNum < 1) {
+    return res.status(400).json({ error: 'Parâmetros book, chapter e verse válidos são obrigatórios.' });
+  }
+
+  try {
+    // 1. Coletar catálogo de versões disponíveis (SUPPORTED_VERSIONS + quaisquer versões extras em bible_versions)
+    const dbVersions = db
+      .prepare('SELECT id, name, abbreviation FROM bible_versions ORDER BY id ASC')
+      .all() as { id: string; name: string; abbreviation: string }[];
+
+    const versionCatalogMap = new Map<string, { id: string; code: string; name: string }>();
+
+    for (const v of SUPPORTED_VERSIONS) {
+      versionCatalogMap.set(v.id.toLowerCase(), {
+        id: v.id.toLowerCase(),
+        code: (v.abbreviation || v.id).toUpperCase(),
+        name: v.name,
+      });
+    }
+
+    for (const row of dbVersions) {
+      const key = row.id.toLowerCase();
+      if (!versionCatalogMap.has(key)) {
+        versionCatalogMap.set(key, {
+          id: key,
+          code: (row.abbreviation || row.id).toUpperCase(),
+          name: row.name,
+        });
+      }
+    }
+
+    const selectSingleVerseStmt = db.prepare(`
+      SELECT text
+      FROM bible_verses
+      WHERE LOWER(version_id) = LOWER(?) AND LOWER(book) = LOWER(?) AND chapter = ? AND verse = ?
+      LIMIT 1
+    `);
+
+    const versionsResult: { code: string; name: string; text: string }[] = [];
+
+    // 2. Buscar o versículo em cada versão disponível (hidratando via BibleProvider se necessário)
+    for (const ver of versionCatalogMap.values()) {
+      let row = selectSingleVerseStmt.get(ver.id, bookParam, chapterNum, verseNum) as { text: string } | undefined;
+
+      if (!row) {
+        // Hidrata o capítulo no cache SQLite caso seja versão suportada (NVI, ARA, etc.)
+        const chapterVerses = await defaultBibleProvider.getVerses(ver.id, bookParam, chapterNum);
+        const matched = chapterVerses.find((cv) => cv.verse === verseNum);
+        if (matched?.text) {
+          row = { text: matched.text };
+        }
+      }
+
+      if (row?.text) {
+        versionsResult.push({
+          code: ver.code,
+          name: ver.name,
+          text: row.text,
+        });
+      }
+    }
+
+    return res.json({
+      reference: `${bookParam} ${chapterNum}:${verseNum}`,
+      versions: versionsResult,
+    });
+  } catch (error) {
+    console.error('[API Bible Compare] Erro ao comparar versões:', error);
+    return res.status(500).json({ error: 'Erro ao buscar comparação de versões bíblicas.' });
+  }
+};
+
+app.get('/api/bible/compare', handleBibleCompare);
+app.get('/api/bible/compare/:book/:chapter/:verse', handleBibleCompare);
+
+// GET /api/bible/lexicon: Termos Originais (Hebraico/Grego) e Códigos Strong do versículo
+const handleBibleLexicon = (req: express.Request, res: express.Response) => {
+  const bookParam = String(req.query.book || req.params.book || '').trim();
+  const chapterParam = String(req.query.chapter || req.params.chapter || '').trim();
+  const verseParam = String(req.query.verse || req.params.verse || '').trim();
+
+  const chapterNum = parseInt(chapterParam, 10);
+  const verseNum = parseInt(verseParam, 10);
+
+  if (!bookParam || Number.isNaN(chapterNum) || Number.isNaN(verseNum) || chapterNum < 1 || verseNum < 1) {
+    return res.status(400).json({ error: 'Parâmetros book, chapter e verse válidos são obrigatórios.' });
+  }
+
+  try {
+    const entries = getLexiconForVerse(bookParam, chapterNum, verseNum);
+    return res.json(entries);
+  } catch (error) {
+    console.error('[API Bible Lexicon] Erro ao consultar léxico:', error);
+    return res.status(500).json({ error: 'Erro ao consultar léxico bíblico.' });
+  }
+};
+
+app.get('/api/bible/lexicon', handleBibleLexicon);
+app.get('/api/bible/lexicon/:book/:chapter/:verse', handleBibleLexicon);
+
+// GET /api/bible/search: Busca textual de termos e palavras-chave na tradução bíblica ativa
+app.get('/api/bible/search', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const versionParam = String(req.query.version || 'acf').trim().toLowerCase();
+  const rawLimit = parseInt(String(req.query.limit || '10'), 10);
+  const limit = !Number.isNaN(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 50) : 10;
+
+  if (!q || q.length < 2) {
+    return res.json([]);
+  }
+
+  try {
+    const likePattern = `%${q}%`;
+
+    // 1. Tenta buscar na versão solicitada
+    let rows = db
+      .prepare(
+        `
+        SELECT id, version_id, book, chapter, verse, text
+        FROM bible_verses
+        WHERE LOWER(version_id) = LOWER(?) AND text LIKE ?
+        ORDER BY id ASC
+        LIMIT ?
+      `
+      )
+      .all(versionParam, likePattern, limit) as {
+      id: number;
+      version_id: string;
+      book: string;
+      chapter: number;
+      verse: number;
+      text: string;
+    }[];
+
+    // 2. Fallback para 'acf' caso a versão online ainda não esteja toda cacheada localmente
+    if (rows.length === 0 && versionParam !== 'acf') {
+      rows = db
+        .prepare(
+          `
+          SELECT id, version_id, book, chapter, verse, text
+          FROM bible_verses
+          WHERE LOWER(version_id) = 'acf' AND text LIKE ?
+          ORDER BY id ASC
+          LIMIT ?
+        `
+        )
+        .all(likePattern, limit) as typeof rows;
+    }
+
+    const formatted = rows.map((r) => ({
+      ...r,
+      reference: `${r.book} ${r.chapter}:${r.verse}`,
+    }));
+
+    return res.json(formatted);
+  } catch (error) {
+    console.error('[API Bible Search] Erro na busca textual:', error);
+    return res.status(500).json({ error: 'Erro ao pesquisar texto bíblico.' });
+  }
+});
+
+// GET /api/search/catalog: Catálogo leve de localidades do Atlas e Estudos/Módulos Temáticos para Busca Global (Cmd+K)
+app.get('/api/search/catalog', (_req, res) => {
+  try {
+    const rawLocations = db
+      .prepare(
+        'SELECT id, name, ancient_name, latitude, longitude, era, description, key_verses FROM biblical_locations ORDER BY name ASC'
+      )
+      .all() as any[];
+
+    const locationsMap = new Map<string, any>();
+    for (const loc of rawLocations) {
+      let parsedVerses: string[] = [];
+      if (loc.key_verses) {
+        try {
+          parsedVerses = JSON.parse(loc.key_verses);
+        } catch {}
+      }
+      locationsMap.set(loc.name.toLowerCase(), {
+        name: loc.name,
+        ancient_name: loc.ancient_name || undefined,
+        lat: loc.latitude,
+        lng: loc.longitude,
+        era: loc.era,
+        description: loc.description,
+        key_verses: parsedVerses,
+      });
+    }
+
+    const studies = db
+      .prepare('SELECT id, slug, title, subtitle, category, era, description FROM thematic_studies ORDER BY is_featured DESC, id ASC')
+      .all() as any[];
+
+    const modules = db
+      .prepare('SELECT id, study_id, module_order, title, subtitle, biblical_references, atlas_points FROM thematic_modules ORDER BY study_id ASC, module_order ASC')
+      .all() as any[];
+
+    const studyById = new Map<number, any>();
+    for (const s of studies) {
+      studyById.set(s.id, s);
+    }
+
+    const thematicItems: any[] = [];
+    for (const s of studies) {
+      thematicItems.push({
+        type: 'study',
+        studyId: s.id,
+        slug: s.slug,
+        title: s.title,
+        subtitle: s.subtitle,
+        category: s.category,
+        moduleOrder: 1,
+      });
+    }
+
+    for (const m of modules) {
+      const parentStudy = studyById.get(m.study_id);
+      if (parentStudy) {
+        thematicItems.push({
+          type: 'module',
+          studyId: parentStudy.id,
+          slug: parentStudy.slug,
+          studyTitle: parentStudy.title,
+          title: m.title,
+          subtitle: m.subtitle || parentStudy.title,
+          category: parentStudy.category,
+          moduleOrder: m.module_order,
+        });
+      }
+
+      if (m.atlas_points) {
+        try {
+          const pts = JSON.parse(m.atlas_points) as any[];
+          for (const pt of pts) {
+            if (pt?.name && !locationsMap.has(pt.name.toLowerCase())) {
+              locationsMap.set(pt.name.toLowerCase(), {
+                name: pt.name,
+                ancient_name: pt.ancient_name,
+                lat: pt.lat,
+                lng: pt.lng,
+                era: pt.era || parentStudy?.era || 'Bíblico',
+                description: pt.description || '',
+                key_verses: pt.key_verses || [],
+              });
+            }
+          }
+        } catch {}
+      }
+    }
+
+    return res.json({
+      locations: Array.from(locationsMap.values()),
+      thematicItems,
+    });
+  } catch (error) {
+    console.error('[API Search Catalog] Erro:', error);
+    return res.status(500).json({ error: 'Erro ao carregar catálogo de busca.' });
   }
 });
 
@@ -863,6 +1195,678 @@ app.get('/api/notes/export', (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ error: 'Erro ao exportar notas.' });
+  }
+});
+
+// --- ROTAS DO ATLAS BÍBLICO (LOCAIS) ---
+
+// GET /api/atlas/locations: Lista de locais bíblicos com filtro opcional por época
+app.get('/api/atlas/locations', (req, res) => {
+  const { era } = req.query;
+
+  try {
+    let query = 'SELECT id, name, ancient_name, latitude, longitude, era, description, key_verses FROM biblical_locations';
+    const params: any[] = [];
+
+    if (era && typeof era === 'string') {
+      query += ' WHERE LOWER(era) = LOWER(?)';
+      params.push(era.trim());
+    }
+
+    query += ' ORDER BY name ASC';
+
+    const rows = db.prepare(query).all(...params) as any[];
+
+    const locations = rows.map((loc) => {
+      let parsedVerses: string[] = [];
+      if (loc.key_verses) {
+        try {
+          parsedVerses = JSON.parse(loc.key_verses);
+        } catch {
+          parsedVerses = [];
+        }
+      }
+      return {
+        ...loc,
+        key_verses: parsedVerses,
+      };
+    });
+
+    res.json(locations);
+  } catch (error) {
+    console.error('Erro ao buscar locais bíblicos:', error);
+    res.status(500).json({ error: 'Erro ao consultar locais bíblicos.' });
+  }
+});
+
+// GET /api/atlas/locations/:id: Dados completos do local por ID
+app.get('/api/atlas/locations/:id', (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  if (Number.isNaN(id)) {
+    return res.status(400).json({ error: 'ID inválido.' });
+  }
+
+  try {
+    const loc = db.prepare(`
+      SELECT id, name, ancient_name, latitude, longitude, era, description, key_verses 
+      FROM biblical_locations 
+      WHERE id = ?
+    `).get(id) as any;
+
+    if (!loc) {
+      return res.status(404).json({ error: 'Local bíblico não encontrado.' });
+    }
+
+    let parsedVerses: string[] = [];
+    if (loc.key_verses) {
+      try {
+        parsedVerses = JSON.parse(loc.key_verses);
+      } catch {
+        parsedVerses = [];
+      }
+    }
+
+    res.json({
+      ...loc,
+      key_verses: parsedVerses,
+    });
+  } catch (error) {
+    console.error('Erro ao buscar local bíblico:', error);
+    res.status(500).json({ error: 'Erro ao consultar local bíblico.' });
+  }
+});
+
+// GET /api/atlas/routes: Lista de rotas/jornadas bíblicas com filtro opcional por época
+app.get('/api/atlas/routes', (req, res) => {
+  const { era } = req.query;
+
+  try {
+    let query = 'SELECT id, title, biblical_character, description, era, color, coordinates, stops FROM biblical_routes';
+    const params: any[] = [];
+
+    if (era && typeof era === 'string') {
+      query += ' WHERE LOWER(era) = LOWER(?)';
+      params.push(era.trim());
+    }
+
+    query += ' ORDER BY id ASC';
+
+    const rows = db.prepare(query).all(...params) as any[];
+
+    const routes = rows.map((route) => {
+      let parsedCoordinates: number[][] = [];
+      let parsedStops: any[] = [];
+
+      if (route.coordinates) {
+        try {
+          parsedCoordinates = JSON.parse(route.coordinates);
+        } catch {
+          parsedCoordinates = [];
+        }
+      }
+
+      if (route.stops) {
+        try {
+          parsedStops = JSON.parse(route.stops);
+        } catch {
+          parsedStops = [];
+        }
+      }
+
+      return {
+        ...route,
+        coordinates: parsedCoordinates,
+        stops: parsedStops,
+      };
+    });
+
+    res.json(routes);
+  } catch (error) {
+    console.error('Erro ao buscar rotas bíblicas:', error);
+    res.status(500).json({ error: 'Erro ao consultar rotas bíblicas.' });
+  }
+});
+
+// --- ROTAS DE CONEXÕES CRUZADAS (CROSS REFERENCES) ---
+
+// GET /api/connections: Conexões bíblicas intertextuais
+app.get('/api/connections', (req, res) => {
+  const { book, chapter, verse } = req.query;
+
+  try {
+    if (book && chapter && verse !== undefined) {
+      const chapterNum = parseInt(chapter as string, 10);
+      const verseNum = parseInt(verse as string, 10);
+
+      if (Number.isNaN(chapterNum) || Number.isNaN(verseNum)) {
+        return res.status(400).json({ error: 'Capítulo ou versículo inválido.' });
+      }
+
+      const rows = db.prepare(`
+        SELECT id, source_book, source_chapter, source_verse,
+               target_book, target_chapter, target_verse,
+               connection_type, title, explanation
+        FROM cross_references
+        WHERE (LOWER(source_book) = LOWER(?) AND source_chapter = ? AND source_verse = ?)
+           OR (LOWER(target_book) = LOWER(?) AND target_chapter = ? AND target_verse = ?)
+        ORDER BY id ASC
+      `).all(
+        (book as string).trim(), chapterNum, verseNum,
+        (book as string).trim(), chapterNum, verseNum
+      );
+
+      return res.json(rows);
+    }
+
+    // Se não passar parâmetros, retorna as últimas 50 conexões
+    const recent = db.prepare(`
+      SELECT id, source_book, source_chapter, source_verse,
+             target_book, target_chapter, target_verse,
+             connection_type, title, explanation
+      FROM cross_references
+      ORDER BY id DESC
+      LIMIT 50
+    `).all();
+
+    res.json(recent);
+  } catch (error) {
+    console.error('Erro ao buscar conexões bíblicas:', error);
+    res.status(500).json({ error: 'Erro ao consultar conexões cruzadas.' });
+  }
+});
+
+// --- ROTAS DE ACONSELHAMENTO BÍBLICO (HAGAH CONSELHEIRO) ---
+
+// GET /api/counseling/categories: Categorias distintas cadastradas
+app.get('/api/counseling/categories', (_req, res) => {
+  try {
+    const rows = db.prepare('SELECT DISTINCT category FROM counseling_studies ORDER BY category ASC').all() as { category: string }[];
+    const categories = rows.map((r) => r.category);
+    res.json(categories);
+  } catch (error) {
+    console.error('Erro ao buscar categorias de aconselhamento:', error);
+    res.status(500).json({ error: 'Erro ao buscar categorias de aconselhamento.' });
+  }
+});
+
+// GET /api/counseling/studies: Lista de estudos com filtros opcionais (?book=... ou ?category=...)
+app.get('/api/counseling/studies', (req, res) => {
+  const { book, category } = req.query;
+
+  try {
+    let query = 'SELECT id, book, chapter, theme, category, pain_diagnosis, biblical_counsel, pastoral_steps, guided_prayer FROM counseling_studies';
+    const params: any[] = [];
+    const whereClauses: string[] = [];
+
+    if (book && typeof book === 'string') {
+      whereClauses.push('LOWER(book) = LOWER(?)');
+      params.push(book.trim());
+    }
+
+    if (category && typeof category === 'string' && category.trim() !== 'Todas') {
+      whereClauses.push('LOWER(category) = LOWER(?)');
+      params.push(category.trim());
+    }
+
+    if (whereClauses.length > 0) {
+      query += ` WHERE ${whereClauses.join(' AND ')}`;
+    }
+
+    query += ' ORDER BY id ASC';
+
+    const rows = db.prepare(query).all(...params) as any[];
+
+    const studies = rows.map((study) => {
+      let parsedSteps: string[] = [];
+      if (study.pastoral_steps) {
+        try {
+          parsedSteps = JSON.parse(study.pastoral_steps);
+        } catch {
+          parsedSteps = [];
+        }
+      }
+      return {
+        ...study,
+        pastoral_steps: parsedSteps,
+      };
+    });
+
+    res.json(studies);
+  } catch (error) {
+    console.error('Erro ao buscar estudos de aconselhamento:', error);
+    res.status(500).json({ error: 'Erro ao consultar estudos de aconselhamento.' });
+  }
+});
+
+// GET /api/counseling/study/:book/:chapter: Estudo específico por livro e capítulo
+app.get('/api/counseling/study/:book/:chapter', (req, res) => {
+  const { book, chapter } = req.params;
+  const chapterNum = parseInt(chapter, 10);
+
+  if (Number.isNaN(chapterNum)) {
+    return res.status(400).json({ error: 'Capítulo inválido.' });
+  }
+
+  try {
+    const row = db.prepare(`
+      SELECT id, book, chapter, theme, category, pain_diagnosis, biblical_counsel, pastoral_steps, guided_prayer
+      FROM counseling_studies
+      WHERE LOWER(book) = LOWER(?) AND chapter = ?
+    `).get(book.trim(), chapterNum) as any;
+
+    if (!row) {
+      return res.status(404).json({ error: 'Estudo de aconselhamento não encontrado para este capítulo.' });
+    }
+
+    let parsedSteps: string[] = [];
+    if (row.pastoral_steps) {
+      try {
+        parsedSteps = JSON.parse(row.pastoral_steps);
+      } catch {
+        parsedSteps = [];
+      }
+    }
+
+    res.json({
+      ...row,
+      pastoral_steps: parsedSteps,
+    });
+  } catch (error) {
+    console.error('Erro ao buscar estudo de aconselhamento:', error);
+    res.status(500).json({ error: 'Erro ao consultar estudo de aconselhamento.' });
+  }
+});
+
+// GET /api/counseling/verses/:book/:chapter: Todas as notas de versículos de um capítulo
+app.get('/api/counseling/verses/:book/:chapter', (req, res) => {
+  const { book, chapter } = req.params;
+  const chapterNum = parseInt(chapter, 10);
+
+  if (Number.isNaN(chapterNum)) {
+    return res.status(400).json({ error: 'Capítulo inválido.' });
+  }
+
+  try {
+    const rows = db.prepare(`
+      SELECT id, book, chapter, verse, title, note, practical_application
+      FROM counseling_verse_notes
+      WHERE LOWER(book) = LOWER(?) AND chapter = ?
+      ORDER BY verse ASC
+    `).all(book.trim(), chapterNum) as any[];
+
+    res.json(rows);
+  } catch (error) {
+    console.error('Erro ao buscar notas de versículos de aconselhamento:', error);
+    res.status(500).json({ error: 'Erro ao consultar notas de aconselhamento por versículo.' });
+  }
+});
+
+// GET /api/counseling/verse/:book/:chapter/:verse: Nota específica de um versículo
+app.get('/api/counseling/verse/:book/:chapter/:verse', (req, res) => {
+  const { book, chapter, verse } = req.params;
+  const chapterNum = parseInt(chapter, 10);
+  const verseNum = parseInt(verse, 10);
+
+  if (Number.isNaN(chapterNum) || Number.isNaN(verseNum)) {
+    return res.status(400).json({ error: 'Capítulo ou versículo inválido.' });
+  }
+
+  try {
+    const row = db.prepare(`
+      SELECT id, book, chapter, verse, title, note, practical_application
+      FROM counseling_verse_notes
+      WHERE LOWER(book) = LOWER(?) AND chapter = ? AND verse = ?
+    `).get(book.trim(), chapterNum, verseNum) as any;
+
+    if (!row) {
+      return res.status(404).json({ error: 'Nota de versículo não encontrada.' });
+    }
+
+    res.json(row);
+  } catch (error) {
+    console.error('Erro ao buscar nota de versículo de aconselhamento:', error);
+    res.status(500).json({ error: 'Erro ao consultar nota de versículo.' });
+  }
+});
+
+// --- ROTAS DE ESTUDOS EXPOSITIVOS POR SEÇÕES (LIVROS BÍBLICOS) ---
+
+const CANONICAL_BOOKS_ORDER = [
+  // Pentateuco
+  'Gênesis', 'Êxodo', 'Levítico', 'Números', 'Deuteronômio',
+  // Históricos
+  'Josué', 'Juízes', 'Rute', '1 Samuel', '2 Samuel', '1 Reis', '2 Reis',
+  '1 Crônicas', '2 Crônicas', 'Esdras', 'Neemias', 'Ester',
+  // Poéticos
+  'Jó', 'Salmos', 'Provérbios', 'Eclesiastes', 'Cânticos',
+  // Profetas Maiores
+  'Isaías', 'Jeremias', 'Lamentações', 'Ezequiel', 'Daniel',
+  // Profetas Menores
+  'Oséias', 'Joel', 'Amós', 'Obadias', 'Jonas', 'Miqueias',
+  'Naum', 'Habacuque', 'Sofonias', 'Ageu', 'Zacarias', 'Malaquias',
+  // Novo Testamento
+  'Mateus', 'Marcos', 'Lucas', 'João', 'Atos',
+  'Romanos', '1 Coríntios', '2 Coríntios', 'Gálatas', 'Efésios', 'Filipenses', 'Colossenses',
+  '1 Tessalonicenses', '2 Tessalonicenses', '1 Timóteo', '2 Timóteo', 'Tito', 'Filemom',
+  'Hebreus', 'Tiago', '1 Pedro', '2 Pedro', '1 João', '2 João', '3 João', 'Judas', 'Apocalipse'
+];
+
+// GET /api/expositions/books: Lista de livros com estudos expositivos cadastrados ordenados canonicamente
+app.get('/api/expositions/books', (_req, res) => {
+  try {
+    const rows = db.prepare(`
+      SELECT DISTINCT book
+      FROM book_expositions
+    `).all() as { book: string }[];
+
+    const existingBooks = new Set(rows.map((r) => r.book));
+    // Filtra e mantém rigorosamente a ordem canônica (suportando Cânticos / Cantares e Oséias / Oseias)
+    const orderedBooks = CANONICAL_BOOKS_ORDER.map((b) => {
+      if (b === 'Cânticos') {
+        if (existingBooks.has('Cantares')) return 'Cantares';
+        if (existingBooks.has('Cantares de Salomão')) return 'Cantares de Salomão';
+        if (existingBooks.has('Cânticos')) return 'Cânticos';
+        return null;
+      }
+      if (b === 'Oséias') {
+        if (existingBooks.has('Oseias')) return 'Oseias';
+        if (existingBooks.has('Oséias')) return 'Oséias';
+        return null;
+      }
+      if (b === 'Amós') {
+        if (existingBooks.has('Amós')) return 'Amós';
+        if (existingBooks.has('Amos')) return 'Amos';
+        return null;
+      }
+      if (b === 'Miqueias') {
+        if (existingBooks.has('Miqueias')) return 'Miqueias';
+        if (existingBooks.has('Miquéias')) return 'Miquéias';
+        return null;
+      }
+      return existingBooks.has(b) ? b : null;
+    }).filter((b): b is string => b !== null);
+
+    res.json(orderedBooks);
+  } catch (error) {
+    console.error('Erro ao buscar livros disponíveis com estudo expositivo:', error);
+    res.status(500).json({ error: 'Erro ao consultar livros disponíveis.' });
+  }
+});
+
+function matchesBook(bookInDb: string, searchBook: string): boolean {
+  const norm = (str: string) => str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const b1 = norm(bookInDb);
+  const b2 = norm(searchBook);
+
+  if (b1 === b2) return true;
+
+  const isCantaresGroup = (b: string) => b === 'cantares' || b === 'cantares de salomao' || b === 'canticos' || b === 'cantico dos canticos';
+  if (isCantaresGroup(b1) && isCantaresGroup(b2)) {
+    return true;
+  }
+
+  return false;
+}
+
+// GET /api/expositions/chapters/:book: Lista de capítulos com estudos cadastrados para o livro
+app.get('/api/expositions/chapters/:book', (req, res) => {
+  const { book } = req.params;
+
+  try {
+    const rows = db.prepare(`
+      SELECT book, chapter
+      FROM book_expositions
+      ORDER BY chapter ASC
+    `).all() as { book: string; chapter: number }[];
+
+    const chapters = Array.from(
+      new Set(
+        rows
+          .filter((r) => matchesBook(r.book, book))
+          .map((r) => r.chapter)
+      )
+    ).sort((a, b) => a - b);
+
+    res.json(chapters);
+  } catch (error) {
+    console.error('Erro ao buscar capítulos disponíveis com estudo expositivo:', error);
+    res.status(500).json({ error: 'Erro ao consultar capítulos disponíveis.' });
+  }
+});
+
+// GET /api/expositions/:book/:chapter: Seções expositivas do capítulo ordenadas por section_order ASC
+app.get('/api/expositions/:book/:chapter', (req, res) => {
+  const { book, chapter } = req.params;
+  const chapterNum = parseInt(chapter, 10);
+
+  if (Number.isNaN(chapterNum)) {
+    return res.status(400).json({ error: 'Capítulo inválido.' });
+  }
+
+  try {
+    const rows = db.prepare(`
+      SELECT id, book, chapter, section_order, section_title, verse_range, biblical_text, exposition, life_application
+      FROM book_expositions
+      WHERE chapter = ?
+      ORDER BY section_order ASC
+    `).all(chapterNum) as any[];
+
+    const matchedRows = rows.filter((r) => matchesBook(r.book, book));
+
+    res.json(matchedRows);
+  } catch (error) {
+    console.error('Erro ao buscar seções expositivas do livro:', error);
+    res.status(500).json({ error: 'Erro ao consultar estudos expositivos.' });
+  }
+});
+
+// --- ROTAS DE ESTUDOS BÍBLICOS TEMÁTICOS (THEMATIC STUDIES) ---
+
+// GET /api/thematic-studies: Lista todos os estudos bíblicos temáticos com contagem de módulos e progresso
+app.get('/api/thematic-studies', (req, res) => {
+  const userIdentifier = getActiveUserIdentifier(req);
+  try {
+    const studies = db.prepare(`
+      SELECT s.*,
+             (SELECT COUNT(*) FROM thematic_modules m WHERE m.study_id = s.id) as modules_count,
+             (
+               SELECT COUNT(*)
+               FROM thematic_modules m
+               INNER JOIN user_study_notes n
+                 ON n.module_id = m.id
+                AND n.user_identifier = ?
+                AND n.completed = 1
+               WHERE m.study_id = s.id
+             ) as completed_modules_count
+      FROM thematic_studies s
+      ORDER BY s.is_featured DESC, s.id ASC
+    `).all(userIdentifier) as any[];
+
+    const parsedStudies = studies.map((s) => {
+      let parsedBooks: string[] = [];
+      if (s.key_books) {
+        try {
+          parsedBooks = JSON.parse(s.key_books);
+        } catch {
+          parsedBooks = [];
+        }
+      }
+      return {
+        ...s,
+        key_books: parsedBooks,
+      };
+    });
+
+    res.json(parsedStudies);
+  } catch (error) {
+    console.error('Erro ao buscar estudos temáticos:', error);
+    res.status(500).json({ error: 'Erro ao consultar catálogo de estudos bíblicos.' });
+  }
+});
+
+// GET /api/thematic-studies/notes/:studyId: Retorna todas as anotações e progresso dos módulos de uma jornada
+app.get('/api/thematic-studies/notes/:studyId', (req, res) => {
+  const studyId = parseInt(req.params.studyId, 10);
+  const userIdentifier = getActiveUserIdentifier(req);
+
+  if (Number.isNaN(studyId)) {
+    return res.status(400).json({ error: 'ID de estudo inválido.' });
+  }
+
+  try {
+    const rows = db.prepare(`
+      SELECT n.module_id, n.notes, n.completed, n.updated_at, m.module_order, m.title, m.day_label
+      FROM thematic_modules m
+      LEFT JOIN user_study_notes n
+        ON n.module_id = m.id
+       AND n.user_identifier = ?
+      WHERE m.study_id = ?
+      ORDER BY m.module_order ASC
+    `).all(userIdentifier, studyId) as any[];
+
+    res.json(
+      rows.map((r) => ({
+        module_id: r.module_id,
+        module_order: r.module_order,
+        title: r.title,
+        day_label: r.day_label || null,
+        notes: r.notes || '',
+        completed: r.completed === 1 ? 1 : 0,
+        updated_at: r.updated_at || null,
+      }))
+    );
+  } catch (error) {
+    console.error('Erro ao buscar caderno da jornada:', error);
+    res.status(500).json({ error: 'Erro ao carregar anotações do estudo.' });
+  }
+});
+
+// PUT /api/thematic-studies/notes/:moduleId: Salva anotação pessoal e/ou conclusão de um módulo
+app.put('/api/thematic-studies/notes/:moduleId', (req, res) => {
+  const moduleId = parseInt(req.params.moduleId, 10);
+  const userIdentifier = getActiveUserIdentifier(req);
+  const { notes, completed } = req.body as { notes?: string; completed?: boolean | number };
+
+  if (Number.isNaN(moduleId)) {
+    return res.status(400).json({ error: 'ID de módulo inválido.' });
+  }
+
+  try {
+    const existing = db.prepare(`
+      SELECT notes, completed
+      FROM user_study_notes
+      WHERE user_identifier = ? AND module_id = ?
+    `).get(userIdentifier, moduleId) as { notes: string; completed: number } | undefined;
+
+    const nextNotes = typeof notes === 'string' ? notes : existing?.notes ?? '';
+    const nextCompleted =
+      completed !== undefined ? (completed ? 1 : 0) : existing?.completed ?? 0;
+
+    db.prepare(`
+      INSERT INTO user_study_notes (user_identifier, module_id, notes, completed, updated_at)
+      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(user_identifier, module_id) DO UPDATE SET
+        notes = excluded.notes,
+        completed = excluded.completed,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(userIdentifier, moduleId, nextNotes, nextCompleted);
+
+    const saved = db.prepare(`
+      SELECT module_id, notes, completed, updated_at
+      FROM user_study_notes
+      WHERE user_identifier = ? AND module_id = ?
+    `).get(userIdentifier, moduleId);
+
+    res.json(saved);
+  } catch (error) {
+    console.error('Erro ao salvar nota/progresso do módulo:', error);
+    res.status(500).json({ error: 'Erro ao salvar progresso do estudo.' });
+  }
+});
+
+// GET /api/thematic-studies/:id: Retorna o estudo temático completo com seus módulos (por ID ou slug)
+app.get('/api/thematic-studies/:id', (req, res) => {
+  const { id } = req.params;
+  const numericId = parseInt(id, 10);
+  const userIdentifier = getActiveUserIdentifier(req);
+
+  try {
+    const study = (!Number.isNaN(numericId) && String(numericId) === id.trim()
+      ? db.prepare('SELECT * FROM thematic_studies WHERE id = ?').get(numericId)
+      : db.prepare('SELECT * FROM thematic_studies WHERE LOWER(slug) = LOWER(?)').get(id.trim())) as any;
+
+    if (!study) {
+      return res.status(404).json({ error: 'Estudo bíblico temático não encontrado.' });
+    }
+
+    let parsedBooks: string[] = [];
+    if (study.key_books) {
+      try {
+        parsedBooks = JSON.parse(study.key_books);
+      } catch {
+        parsedBooks = [];
+      }
+    }
+
+    const modules = db.prepare(`
+      SELECT m.id, m.study_id, m.module_order, m.title, m.subtitle, m.biblical_references,
+             m.exegetical_content, m.theological_synthesis, m.practical_application, m.atlas_points,
+             m.deep_content, m.glossary_json, m.day_label, m.estimated_days,
+             n.notes as user_notes, n.completed as user_completed, n.updated_at as user_updated_at
+      FROM thematic_modules m
+      LEFT JOIN user_study_notes n
+        ON n.module_id = m.id
+       AND n.user_identifier = ?
+      WHERE m.study_id = ?
+      ORDER BY m.module_order ASC
+    `).all(userIdentifier, study.id) as any[];
+
+    const parsedModules = modules.map((m) => {
+      let refs: string[] = [];
+      let atlasPoints: any[] = [];
+      let glossary: any[] = [];
+      if (m.biblical_references) {
+        try {
+          refs = JSON.parse(m.biblical_references);
+        } catch {
+          refs = [];
+        }
+      }
+      if (m.atlas_points) {
+        try {
+          atlasPoints = JSON.parse(m.atlas_points);
+        } catch {
+          atlasPoints = [];
+        }
+      }
+      if (m.glossary_json) {
+        try {
+          const parsedGlossary = JSON.parse(m.glossary_json);
+          if (Array.isArray(parsedGlossary)) {
+            glossary = parsedGlossary;
+          }
+        } catch {
+          glossary = [];
+        }
+      }
+      return {
+        ...m,
+        biblical_references: refs,
+        atlas_points: atlasPoints,
+        glossary: glossary,
+        user_notes: m.user_notes || '',
+        user_completed: m.user_completed === 1 ? 1 : 0,
+      };
+    });
+
+    res.json({
+      ...study,
+      key_books: parsedBooks,
+      modules: parsedModules,
+    });
+  } catch (error) {
+    console.error('Erro ao buscar detalhes do estudo temático:', error);
+    res.status(500).json({ error: 'Erro ao carregar estudo bíblico temático.' });
   }
 });
 

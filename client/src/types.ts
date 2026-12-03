@@ -60,6 +60,8 @@ export interface DailyDevotional {
   book: string;
   chapter: number;
   verse: number;
+  verse_range?: string;
+  section_title?: string;
   steps: DevotionalStep[];
 }
 
@@ -96,11 +98,87 @@ export interface ProfilePreferences {
   completedAt?: string;
 }
 
+export interface BiblicalLocation {
+  id: number;
+  name: string;
+  ancient_name: string | null;
+  latitude: number;
+  longitude: number;
+  era: string;
+  description: string;
+  key_verses: string[];
+}
+
+export interface BiblicalRouteStop {
+  name: string;
+  lat: number;
+  lng: number;
+  order: number;
+}
+
+export interface BiblicalRoute {
+  id: number;
+  title: string;
+  biblical_character: string;
+  description: string;
+  era: string;
+  color: string;
+  coordinates: [number, number][];
+  stops?: BiblicalRouteStop[];
+}
+
+export interface CrossReference {
+  id: number;
+  source_book: string;
+  source_chapter: number;
+  source_verse: number;
+  target_book: string;
+  target_chapter: number;
+  target_verse: number;
+  connection_type: 'cumprimento_profetico' | 'tipo_sombra' | 'citacao_direta' | 'eco_teologico';
+  title: string;
+  explanation: string;
+}
+
 export interface User {
   id: number | 'guest';
   name: string;
   email: string;
   profile_preferences?: ProfilePreferences | null;
+}
+
+export interface CounselingStudy {
+  id: number;
+  book: string;
+  chapter: number;
+  theme: string;
+  category: string;
+  pain_diagnosis: string;
+  biblical_counsel: string;
+  pastoral_steps: string[];
+  guided_prayer: string;
+}
+
+export interface CounselingVerseNote {
+  id: number;
+  book: string;
+  chapter: number;
+  verse: number;
+  title: string | null;
+  note: string;
+  practical_application: string | null;
+}
+
+export interface BookExpositionSection {
+  id: number;
+  book: string;
+  chapter: number;
+  section_order: number;
+  section_title: string;
+  verse_range: string;
+  biblical_text: string | null;
+  exposition: string;
+  life_application: string;
 }
 
 export interface DashboardStats {
@@ -117,3 +195,73 @@ export interface DashboardStats {
 
 export type AppTheme = 'blue' | 'green' | 'purple' | 'dark';
 export type FontSizeSetting = 'normal' | 'large' | 'extra';
+
+export interface ThematicAtlasPoint {
+  name: string;
+  ancient_name?: string;
+  lat: number;
+  lng: number;
+  era: string;
+  description: string;
+  key_verses?: string[];
+}
+
+export interface ThematicGlossaryEntry {
+  term: string;
+  original?: string;
+  strong?: string;
+  definition: string;
+}
+
+export interface UserStudyNote {
+  module_id: number;
+  notes: string;
+  completed: number;
+  updated_at?: string | null;
+}
+
+export interface ThematicModule {
+  id: number;
+  study_id: number;
+  module_order: number;
+  title: string;
+  subtitle: string | null;
+  biblical_references: string[];
+  exegetical_content: string;
+  theological_synthesis: string | null;
+  practical_application: string | null;
+  atlas_points: ThematicAtlasPoint[];
+  deep_content?: string | null;
+  glossary_json?: string | null;
+  glossary?: ThematicGlossaryEntry[];
+  day_label?: string | null;
+  estimated_days?: string | null;
+  user_notes?: string;
+  user_completed?: number;
+  user_updated_at?: string | null;
+}
+
+export interface ThematicStudy {
+  id: number;
+  slug: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  era: string;
+  description: string;
+  cover_badge?: string | null;
+  estimated_time?: string | null;
+  key_books: string[];
+  is_featured?: number;
+  modules_count?: number;
+  completed_modules_count?: number;
+  modules?: ThematicModule[];
+}
+
+export interface LexiconEntry {
+  strong: string;
+  word: string;
+  transliteration: string;
+  meaning: string;
+  language: 'Hebrew' | 'Greek';
+}

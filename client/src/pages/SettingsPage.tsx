@@ -10,7 +10,9 @@ import {
   Check, 
   FileText,
   KeyRound,
-  RotateCcw
+  RotateCcw,
+  Heart,
+  LogIn
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import type { User, BibleVersion, AppTheme, FontSizeSetting } from '../types';
@@ -25,6 +27,8 @@ interface SettingsPageProps {
   onOpenOnboarding: () => void;
   onLogout: () => void;
   onExportNotes: () => void;
+  onOpenSupport?: () => void;
+  onUpdateLocalName?: (name: string) => void;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
@@ -37,10 +41,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onOpenOnboarding,
   onLogout,
   onExportNotes,
+  onOpenSupport,
+  onUpdateLocalName,
 }) => {
   const { theme: appTheme, setTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<'appearance' | 'bible' | 'journal' | 'account'>('appearance');
-  const [nameInput, setNameInput] = useState(user?.name || '');
+  const [nameInput, setNameInput] = useState(() => {
+    const savedLocal =
+      typeof window !== 'undefined' ? (localStorage.getItem('hagah_user_name') || '').trim() : '';
+    if (user?.name && user.name.trim().toLowerCase() !== 'visitante') {
+      return user.name.trim();
+    }
+    return savedLocal.toLowerCase() !== 'visitante' ? savedLocal : '';
+  });
   const [newPassword, setNewPassword] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -62,8 +75,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedName = nameInput.trim();
+
+    if (trimmedName) {
+      localStorage.setItem('hagah_user_name', trimmedName);
+      if (onUpdateLocalName) {
+        onUpdateLocalName(trimmedName);
+      }
+    }
+
     if (isGuest) {
-      setFeedbackMsg({ type: 'error', text: 'Conecte-se com uma conta para alterar seus dados permanentes.' });
+      setFeedbackMsg({
+        type: 'success',
+        text: trimmedName
+          ? `Olá, ${trimmedName.split(' ')[0]}! Seu nome foi salvo neste dispositivo.`
+          : 'Conecte-se com uma conta para sincronizar seus dados na nuvem.',
+      });
       return;
     }
 
@@ -96,13 +123,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   return (
     <div className="max-w-4xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in duration-300">
       {/* Header da Tela */}
-      <div>
-        <h1 className="font-serif-bible font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight">
-          Configurações & Preferências
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-1">
-          Ajuste temas, fontes, versões bíblicas e gerencie o backup das suas notas.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-serif-bible font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight">
+            Configurações & Preferências
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            Ajuste temas, fontes, versões bíblicas, identidade pessoal e gerencie o backup das suas notas.
+          </p>
+        </div>
+
+        {onOpenSupport && (
+          <button
+            type="button"
+            onClick={onOpenSupport}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold transition-all cursor-pointer shadow-2xs self-start sm:self-auto"
+          >
+            <Heart className="w-4 h-4 text-rose-600 fill-rose-500/20" />
+            <span>Apoiar o Hagah</span>
+          </button>
+        )}
       </div>
 
       {/* Abas Superiores no estilo Dashboard Admin */}
@@ -345,12 +385,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="space-y-6">
             <div>
               <h3 className="text-base font-bold text-slate-900 font-serif-bible mb-1">
-                Dados da Conta
+                Identidade Pessoal & Conta
               </h3>
               <p className="text-xs text-slate-500 mb-4">
                 {isGuest 
-                  ? 'Você está utilizando o modo visitante. Suas notas são salvas neste dispositivo, mas crie uma conta para sincronizar.'
-                  : `Logado como ${user.email}`}
+                  ? 'Personalize como deseja ser saudado no Hagah ou entre com uma conta para sincronizar seus estudos.'
+                  : `Conectado como ${user.email}`}
               </p>
 
               {feedbackMsg && (
@@ -361,18 +401,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               )}
 
-              {!isGuest ? (
-                <form onSubmit={handleUpdateProfile} className="space-y-4 max-w-md">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Nome de Exibição</label>
-                    <input
-                      type="text"
-                      value={nameInput}
-                      onChange={(e) => setNameInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600/30"
-                    />
-                  </div>
+              <form onSubmit={handleUpdateProfile} className="space-y-4 max-w-md mb-6">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Seu Nome (Para saudação pessoal ex: "Olá, Jairo")
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Digite seu nome..."
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600/30"
+                  />
+                </div>
 
+                {!isGuest && (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1.5">Nova Senha (Opcional)</label>
                     <input
@@ -383,37 +426,49 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600/30"
                     />
                   </div>
+                )}
 
-                  <button
-                    type="submit"
-                    disabled={isSaving}
-                    className="py-2.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {isSaving ? 'Salvando...' : 'Salvar Alterações'}
-                  </button>
-                </form>
-              ) : (
-                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200/80 mb-4">
-                  <p className="text-xs text-amber-900 font-semibold mb-1">Modo Visitante Ativo</p>
-                  <p className="text-[11px] text-amber-800 leading-relaxed">
-                    Você pode criar uma conta gratuita a qualquer instante para manter seus dados preservados com senha e login em qualquer lugar.
-                  </p>
-                </div>
-              )}
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="py-2.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isSaving ? 'Salvando...' : 'Salvar Identidade'}
+                </button>
+              </form>
             </div>
 
             <div className="pt-6 border-t border-slate-100 flex items-center justify-between">
               <div>
-                <h4 className="text-xs font-bold text-slate-800">Encerrar Sessão</h4>
-                <p className="text-[11px] text-slate-500">Sai do aplicativo e volta para a tela de autenticação.</p>
+                <h4 className="text-xs font-bold text-slate-800">
+                  {isGuest ? 'Sincronizar em Nuvem' : 'Encerrar Sessão'}
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  {isGuest
+                    ? 'Entre com seu e-mail ou crie uma conta gratuita para acessar seus estudos em qualquer dispositivo.'
+                    : 'Sai da sua conta atual e retorna à tela de acesso.'}
+                </p>
               </div>
 
               <button
                 onClick={onLogout}
-                className="px-4 py-2.5 rounded-xl text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 transition-colors cursor-pointer flex items-center gap-1.5"
+                className={`px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  isGuest
+                    ? 'text-white bg-blue-600 hover:bg-blue-700 shadow-xs'
+                    : 'text-red-600 bg-red-50 hover:bg-red-100 border border-red-200'
+                }`}
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>{isGuest ? 'Entrar / Criar Conta' : 'Sair da Conta'}</span>
+                {isGuest ? (
+                  <>
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Entrar / Criar Conta</span>
+                  </>
+                ) : (
+                  <>
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sair da Conta</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

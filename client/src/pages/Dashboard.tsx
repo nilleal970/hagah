@@ -10,7 +10,9 @@ import {
   Sparkles,
   Calendar,
   CheckCircle2,
-  Clock
+  Clock,
+  ScrollText,
+  BookMarked
 } from 'lucide-react';
 import type { DashboardStats, DailyDevotional, User } from '../types';
 
@@ -22,6 +24,7 @@ interface DashboardProps {
   onContinueReading: (book: string, chapter: number) => void;
   onSelectTrack: (book: string, chapter: number) => void;
   onOpenJournal: () => void;
+  onOpenExposition?: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -32,9 +35,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onContinueReading,
   onSelectTrack,
   onOpenJournal,
+  onOpenExposition,
 }) => {
   const isGuest = !user || user.id === 'guest';
-  const userName = isGuest ? 'Visitante' : user.name.split(' ')[0];
+  const savedLocalName =
+    typeof window !== 'undefined' ? (localStorage.getItem('hagah_user_name') || '').trim() : '';
+  const rawName =
+    !isGuest && user?.name && user.name.trim().toLowerCase() !== 'visitante'
+      ? user.name.trim()
+      : savedLocalName.toLowerCase() !== 'visitante'
+      ? savedLocalName
+      : '';
+  const firstName = rawName ? rawName.split(' ')[0] : '';
 
   const todayFormatted = new Date().toLocaleDateString('pt-BR', {
     weekday: 'long',
@@ -85,7 +97,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </span>
             </div>
             <h1 className="font-serif-bible font-bold text-2xl sm:text-3xl text-white tracking-tight">
-              Olá, {userName}
+              {firstName ? `Olá, ${firstName}` : 'Paz do Senhor'}
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-xl">
               Bem-vindo de volta ao seu refúgio diário de meditação na Palavra viva. O Senhor deseja renovar suas forças hoje.
@@ -106,7 +118,45 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* 2. Grade de 4 Cards de Métricas Rápidas */}
+      {/* 2. Banner/Card de Atalho Rápido: Estudo Expositivo Corrido */}
+      {onOpenExposition && (
+        <div 
+          onClick={onOpenExposition}
+          className="bg-gradient-to-r from-blue-900/90 via-indigo-900/85 to-[#0B1E32] rounded-3xl p-5 sm:p-6 border border-blue-500/30 text-white shadow-md hover:shadow-xl hover:border-blue-400/50 transition-all cursor-pointer group relative overflow-hidden"
+        >
+          {/* Brilho decorativo */}
+          <div className="absolute -right-8 -top-8 w-40 h-40 bg-blue-500/15 rounded-full blur-2xl pointer-events-none group-hover:scale-125 transition-transform duration-500" />
+          
+          <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-blue-500/20 text-blue-300 border border-blue-400/30 flex items-center justify-center shrink-0 shadow-inner group-hover:bg-blue-600 group-hover:text-white transition-all">
+                <ScrollText className="w-5 h-5 group-hover:scale-110 transition-transform" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-blue-400/20 text-blue-200 border border-blue-300/20">
+                    Estudo Expositivo
+                  </span>
+                  <span className="text-[11px] text-blue-200/80 hidden xs:inline">• Leitura Corrida por Seções</span>
+                </div>
+                <h3 className="font-serif-bible font-bold text-base sm:text-lg text-white group-hover:text-blue-100 transition-colors">
+                  Aprofunde-se nos Livros Canônicos
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5 max-w-xl line-clamp-1 sm:line-clamp-none">
+                  Exegese e reflexão teológica capítulo a capítulo com síntese bíblica e aplicações práticas para a sua vida.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-xs transition-all group-hover:translate-x-1">
+              <span>Explorar Livros</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Grade de 4 Cards de Métricas Rápidas */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* Card 1: Ofensiva */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-sm hover:shadow-md transition-shadow">
@@ -188,7 +238,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <p className="text-xs font-bold text-blue-700 uppercase tracking-wider mb-1">
                 {dailyDevotional?.steps[0]?.reference || 'Salmos 23:1'}
               </p>
-              <p className="font-serif-bible italic text-slate-700 text-sm sm:text-base leading-relaxed">
+              <p className="font-serif-bible italic text-slate-700 text-sm sm:text-base leading-relaxed line-clamp-3">
                 "{dailyDevotional?.steps[0]?.content || 'O Senhor é o meu pastor, nada me faltará.'}"
               </p>
             </div>

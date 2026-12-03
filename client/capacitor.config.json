@@ -1,0 +1,18 @@
+{
+  "appId": "br.com.hagahbiblia.app",
+  "appName": "Hagah Bíblia",
+  "webDir": "dist",
+  "server": {
+    "url": "https://app.hagahbiblia.com.br",
+    "cleartext": false,
+    "allowNavigation": [
+      "app.hagahbiblia.com.br",
+      "*.hagahbiblia.com.br"
+    ]
+  },
+  "android": {
+    "backgroundColor": "#0B1E32",
+    "allowMixedContent": true
+  }
+}
+

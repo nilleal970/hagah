@@ -93,6 +93,77 @@ export function setupDatabase() {
     CREATE INDEX IF NOT EXISTS idx_user_notes_lookup 
       ON user_notes(user_identifier, book, chapter);
 
+    CREATE TABLE IF NOT EXISTS biblical_locations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      ancient_name TEXT,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      era TEXT,
+      description TEXT,
+      key_verses TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS biblical_routes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      biblical_character TEXT NOT NULL,
+      description TEXT NOT NULL,
+      era TEXT NOT NULL,
+      color TEXT DEFAULT '#eab308',
+      coordinates TEXT NOT NULL,
+      stops TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS counseling_studies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      book TEXT NOT NULL,
+      chapter INTEGER NOT NULL,
+      theme TEXT NOT NULL,
+      category TEXT NOT NULL,
+      pain_diagnosis TEXT NOT NULL,
+      biblical_counsel TEXT NOT NULL,
+      pastoral_steps TEXT NOT NULL,
+      guided_prayer TEXT NOT NULL,
+      UNIQUE(book, chapter)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_counseling_studies_lookup 
+      ON counseling_studies(book, chapter);
+
+    CREATE INDEX IF NOT EXISTS idx_counseling_studies_category 
+      ON counseling_studies(category);
+
+    CREATE TABLE IF NOT EXISTS counseling_verse_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      book TEXT NOT NULL,
+      chapter INTEGER NOT NULL,
+      verse INTEGER NOT NULL,
+      title TEXT,
+      note TEXT NOT NULL,
+      practical_application TEXT,
+      UNIQUE(book, chapter, verse)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_counseling_verse_notes_lookup 
+      ON counseling_verse_notes(book, chapter, verse);
+
+    CREATE TABLE IF NOT EXISTS book_expositions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      book TEXT NOT NULL,
+      chapter INTEGER NOT NULL,
+      section_order INTEGER NOT NULL,
+      section_title TEXT NOT NULL,
+      verse_range TEXT NOT NULL,
+      biblical_text TEXT,
+      exposition TEXT NOT NULL,
+      life_application TEXT NOT NULL,
+      UNIQUE(book, chapter, section_order)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_book_expositions_lookup 
+      ON book_expositions(book, chapter, section_order);
+
     CREATE INDEX IF NOT EXISTS idx_users_email 
       ON users(email);
   `);

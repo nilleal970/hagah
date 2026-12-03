@@ -33,3 +33,9 @@ out/
 # OS generated files
 .DS_Store
 Thumbs.db
+
+# Android local config, Gradle cache & debug APKs
+*.apk
+client/android/local.properties
+client/android/.gradle/
+client/android/app/build/

@@ -142,7 +142,7 @@ export const DuomoDevotional: React.FC<DuomoDevotionalProps> = ({
                 className="text-[11px] font-semibold text-stone-400 hover:text-amber-800 flex items-center gap-1 transition-colors"
                 title="Abrir no leitor expositivo"
               >
-                <span>{devotional.book} {devotional.chapter}:{devotional.verse}</span>
+                <span>{devotional.book} {devotional.chapter}:{devotional.verse_range || devotional.verse}</span>
                 <BookOpen className="w-3.5 h-3.5" />
               </button>
             </div>
