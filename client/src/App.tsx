@@ -899,6 +899,8 @@ export default function App() {
             <BookExpositionView
               initialBook={book}
               initialChapter={chapter}
+              readerTheme={readerTheme}
+              onChangeReaderTheme={setReaderTheme}
               onNavigateToReader={(b, c) => {
                 setBook(b);
                 setChapter(c);
